@@ -1,0 +1,6 @@
+module CWhisper {
+    header "shim.h"
+    link "whisper"
+    link "parakeet"
+    export *
+}

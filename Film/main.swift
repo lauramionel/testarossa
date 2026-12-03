@@ -1,5 +1,5 @@
 // Renders the Testarossa demo film as PNG frames: testarossa-film <folder> [scale]
-// What it shows is what the tool does: the rings are the app's own indicator code, the clean
+// What it shows is what the tool does: the strakes are the app's own indicator code, the clean
 // sentence is the output of the app's own Cleaner on the raw one, and the wait between
 // releasing the key and the paste is 0.45 s: the four real dictations on Parakeet on an
 // M1 Pro, 3 Dec 2026, took 0.36, 0.42, 0.45 and 0.57 s.
@@ -146,11 +146,11 @@ func frame(_ t: Double, _ ctx: CGContext) {
         let out = isLast ? (tech ? 1 - ramp(t, cardAt - 0.3, cardAt) : 1) : 1 - ramp(t, r.end - 0.3, r.end)
         let held = t >= r.start && t < r.keyUp
 
-        // The rings, exactly as in the app: there while the key is held and while it works.
-        if t >= r.start && t < r.paste {
+        // The indicator, exactly as in the app: there while the key is held and while it works.
+        if t >= r.start && t < r.paste + IndicatorState.closingTime {
             if !ringsOn { rings.reset(); ringsOn = true }
-            rings.mode = t < r.keyUp ? .listening : .working
-            rings.step(input: r.level(t))
+            rings.mode = t < r.keyUp ? .listening : t < r.paste ? .working : .closing
+            rings.step(input: r.level(t), dt: 1 / fps)
             ctx.saveGState()
             ctx.translateBy(x: ringOrigin.x, y: ringOrigin.y)
             rings.draw(in: ctx, size: ringSize, blurScale: ringSize / IndicatorState.diameter, scanlines: false)
@@ -277,7 +277,7 @@ func frame(_ t: Double, _ ctx: CGContext) {
         // The figures, as measured on 3 Dec 2026 (see x-post.md for where each comes from).
         let a = CGFloat(ramp(t, cardAt, cardAt + 0.35))
         cardRings.mode = .listening
-        cardRings.step(input: 0.82 + 0.18 * sin(t * 5))
+        cardRings.step(input: 0.82 + 0.18 * sin(t * 5), dt: 1 / fps)
         let size: CGFloat = 290
         ctx.saveGState()
         ctx.translateBy(x: (side - size) / 2, y: 730)
@@ -285,7 +285,7 @@ func frame(_ t: Double, _ ctx: CGContext) {
         ctx.restoreGState()
         let big = NSFont(name: "Futura-Bold", size: 62) ?? NSFont.boldSystemFont(ofSize: 62)
         let rows = [("0.45 s", "from key release to pasted text"), ("0.28 s", "to transcribe 9 s of speech"),
-                    ("416 MB", "speech model, on this Mac"), ("1,476", "lines of Swift")]
+                    ("416 MB", "speech model, on this Mac"), ("1,631", "lines of Swift")]
         for (i, row) in rows.enumerated() {
             let y = 600 - CGFloat(i) * 114
             draw(row.0, at: NSPoint(x: 130, y: y), font: big, colour(cream, a), glow: 14, glowColour: colour(cream, 0.6 * a))
@@ -311,7 +311,7 @@ try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectorie
 for r in rounds { print("raw:   \(r.words.joined(separator: " "))\nclean: \(r.clean)") }
 
 let frames = Int((filmTotal * fps).rounded())
-// A few frames run before the first one kept, so the film opens with the rings already lit.
+// A few frames run before the first one kept, so the film opens with the indicator already lit.
 for f in -6..<frames {
     let px = Int(side * scale)
     guard let ctx = CGContext(data: nil, width: px, height: px, bitsPerComponent: 8, bytesPerRow: 0,

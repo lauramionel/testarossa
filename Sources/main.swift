@@ -27,7 +27,7 @@ struct Config: Codable {
     var unloadAfterMinutes: Double = 0
     /// Shorten Whisper's fixed 30 s window for short clips: about a third faster, less reliable.
     var fast: Bool = false
-    /// Show the rings at the bottom right while listening and working.
+    /// Show the indicator at the bottom right while listening and working.
     var indicator: Bool = true
     /// The speech model: "whisper" (large-v3-turbo: slower, safest in French) or "parakeet" (much faster).
     var engine: String = "whisper"
@@ -513,25 +513,35 @@ func paste(_ text: String, restore: Bool) {
 
 // MARK: - Menu bar icon
 
-/// The rings, small: grey when idle (follows the menu bar's colour), lit while listening or working.
+/// The strakes, small: grey when idle (follows the menu bar's colour), lit while listening or working.
 func statusIcon(_ phase: Phase) -> NSImage {
     let side: CGFloat = 18
     let lit = phase == .recording || phase == .working
     let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { _ in
-        func colour(_ hex: UInt32) -> NSColor {
-            NSColor(srgbRed: CGFloat((hex >> 16) & 255) / 255, green: CGFloat((hex >> 8) & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: 1)
+        guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+        func colour(_ hex: UInt32) -> CGColor {
+            CGColor(srgbRed: CGFloat((hex >> 16) & 255) / 255, green: CGFloat((hex >> 8) & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: 1)
         }
-        let c = NSPoint(x: side / 2, y: side / 2)
-        let rings: [(r: CGFloat, hex: UInt32)] = [(4.6, 0xFF2A1F), (7.6, 0xFF8A1A)]
-        for (i, ring) in rings.enumerated() {
-            if phase == .working && i == 1 { continue }            // working: the inner ring only
-            let path = NSBezierPath(ovalIn: NSRect(x: c.x - ring.r, y: c.y - ring.r, width: ring.r * 2, height: ring.r * 2))
-            path.lineWidth = 1.5
-            (lit ? colour(ring.hex) : NSColor.black.withAlphaComponent(phase == .loading ? 0.35 : 1)).setStroke()
-            path.stroke()
+        // Five strakes, as in the indicator: full while listening, drawn half-way while working.
+        let light = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
+                               colors: [colour(0x8A3CFF), colour(0xFF2A1F), colour(0xFF8A1A)] as CFArray, locations: [0, 0.5, 1])!
+        let h: CGFloat = 1.8
+        for i in 0..<5 {
+            let y = side / 2 + CGFloat(2 - i) * 3.2, half = (8.4 * 8.4 - (y - side / 2) * (y - side / 2)).squareRoot()
+            let lean = CGFloat(i) * 0.5, x0 = side / 2 - half + lean
+            let len = (2 * half - lean) * (phase == .working ? 0.55 : 1)
+            let path = CGPath(roundedRect: CGRect(x: x0, y: y - h / 2, width: len, height: h), cornerWidth: h / 2 * 0.999, cornerHeight: h / 2 * 0.999, transform: nil)
+            ctx.saveGState()
+            ctx.addPath(path)
+            if lit {
+                ctx.clip()
+                ctx.drawLinearGradient(light, start: CGPoint(x: 1, y: 0), end: CGPoint(x: side - 1, y: 0), options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+            } else {
+                ctx.setFillColor(CGColor(gray: 0, alpha: phase == .loading ? 0.35 : 1))
+                ctx.fillPath()
+            }
+            ctx.restoreGState()
         }
-        (lit ? colour(0xFF2A1F) : NSColor.black.withAlphaComponent(phase == .loading ? 0.35 : 1)).setFill()
-        NSBezierPath(ovalIn: NSRect(x: c.x - 1.9, y: c.y - 1.9, width: 3.8, height: 3.8)).fill()
         return true
     }
     image.isTemplate = !lit
@@ -612,6 +622,12 @@ final class App: NSObject, NSApplicationDelegate {
     // Hot key
     var keyCode: Int64 = 63
     var keyFlag: CGEventFlags = .maskSecondaryFn
+
+    /// ggml aborts if the process exits while a model still holds GPU memory, which macOS
+    /// records as a crash: let the model go before any exit. Waits for a part being transcribed.
+    func releaseModel() { work.sync { transcriber = nil } }
+
+    func applicationWillTerminate(_ n: Notification) { releaseModel() }
 
     func applicationDidFinishLaunching(_ n: Notification) {
         cleaner.fillers += config.extraFillers
@@ -770,7 +786,7 @@ final class App: NSObject, NSApplicationDelegate {
     @objc func openConfig() { NSWorkspace.shared.open(configURL) }
 
     func setIndicator(_ on: Bool) {
-        indicator?.hide()
+        indicator?.hide(now: true)
         indicator = nil
         guard on else { return }
         let i = Indicator()
@@ -792,7 +808,7 @@ final class App: NSObject, NSApplicationDelegate {
         ((CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool) ?? false
     }
 
-    /// The rings could not be put on screen, even with new windows. A newly started app can
+    /// The indicator could not be put on screen, even with new windows. A newly started app can
     /// always show them, so restart once the current work is pasted.
     func indicatorFailed() {
         guard !screenLocked else { return }
@@ -817,6 +833,7 @@ final class App: NSObject, NSApplicationDelegate {
         p.arguments = ["-c", "sleep 0.8; /usr/bin/open -g \"$0\"", path]
         try? p.run()
         logQueue.sync {}
+        releaseModel()
         exit(0)
     }
 
@@ -870,7 +887,7 @@ final class App: NSObject, NSApplicationDelegate {
         nextID += 1
         recording = take
         openTakes += 1
-        refreshPhase()                          // the rings first: opening the mic takes 0.1–0.4 s
+        refreshPhase()                          // the indicator first: opening the mic takes 0.1–0.4 s
         recorder.queue.async {
             let t0 = Date()
             do {
@@ -988,9 +1005,10 @@ final class App: NSObject, NSApplicationDelegate {
         DispatchQueue.main.async {
             let wait = Date().timeIntervalSince(take.releasedAt)
             if self.simulation {
-                print(String(format: "SIMULATED TAKE (%@): %.1fs audio, %d parts, %.2fs of model time, text ready %.2fs after release, rings %@\n%@",
+                print(String(format: "SIMULATED TAKE (%@): %.1fs audio, %d parts, %.2fs of model time, text ready %.2fs after release, indicator %@\n%@",
                              take.engine, seconds, take.partCount, take.speechSeconds, wait, self.indicator?.lastOutcome ?? "off", text))
                 logQueue.sync {}
+                self.releaseModel()
                 exit(0)
             }
             if !text.isEmpty {
@@ -999,7 +1017,7 @@ final class App: NSObject, NSApplicationDelegate {
             } else if heard && seconds >= 2 {
                 NSSound.beep()
             }
-            log(String(format: "%.1fs audio, %d part%@ (%.2fs of %@) → %@ %.2fs after release, %d → %d chars, loudness %.4f, rings %@",
+            log(String(format: "%.1fs audio, %d part%@ (%.2fs of %@) → %@ %.2fs after release, %d → %d chars, loudness %.4f, indicator %@",
                        seconds, take.partCount, take.partCount == 1 ? "" : "s", take.speechSeconds, take.engine.isEmpty ? "model time" : take.engine,
                        text.isEmpty ? (heard ? "NOTHING (audio kept)" : "nothing (silence)") : "pasted", wait,
                        raw.count, text.count, Audio.loudness(audio), self.indicator?.lastOutcome ?? "off"))
@@ -1026,6 +1044,27 @@ let app = App()
 if let i = args.firstIndex(of: "--render"), i + 1 < args.count {
     // Testarossa --render <folder> : frames of the indicator on a light and a dark ground
     renderPreview(to: args[i + 1])
+    // …and the menu-bar icon in its four states, enlarged, on a light and a dark bar.
+    let phases: [Phase] = [.loading, .idle, .recording, .working], k: CGFloat = 8, cell: CGFloat = 18 * k + 40
+    if let ctx = CGContext(data: nil, width: Int(cell) * 4, height: Int(cell) * 2, bitsPerComponent: 8, bytesPerRow: 0,
+                           space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+        for row in 0..<2 {
+            ctx.setFillColor(row == 0 ? CGColor(gray: 0.16, alpha: 1) : CGColor(gray: 0.93, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: CGFloat(row) * cell, width: cell * 4, height: cell))
+            for (n, phase) in phases.enumerated() {
+                let icon = statusIcon(phase)
+                var rect = CGRect(x: CGFloat(n) * cell + 20, y: CGFloat(row) * cell + 20, width: 18 * k, height: 18 * k)
+                guard let cg = icon.cgImage(forProposedRect: &rect, context: NSGraphicsContext(cgContext: ctx, flipped: false), hints: nil) else { continue }
+                if icon.isTemplate && row == 0 {            // a template icon is drawn white on a dark bar
+                    ctx.saveGState(); ctx.clip(to: rect, mask: cg); ctx.setFillColor(CGColor(gray: 1, alpha: 1)); ctx.fill(rect); ctx.restoreGState()
+                } else { ctx.draw(cg, in: rect) }
+            }
+        }
+        if let img = ctx.makeImage() {
+            try? NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:])?
+                .write(to: URL(fileURLWithPath: args[i + 1] + "/icons.png"))
+        }
+    }
 } else if args.contains("--demo") {
     // Testarossa --demo : the indicator on screen with a made-up voice, 30 s
     runDemo(seconds: 30)

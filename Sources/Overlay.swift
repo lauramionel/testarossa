@@ -1,56 +1,80 @@
 // The small indicator shown at the bottom right while Testarossa listens and works.
-// A black disc, a cream core and four rings of light that open with the voice:
-// phosphor glow, afterglow and scanlines, in the manner of late-70s broadcast idents.
+// A black disc with five strakes, after the fins of the car's side intakes: light runs in along
+// them with the voice, the top one first. Phosphor glow and scanlines, and it switches off like
+// a CRT: to a line, then to a point.
 
 import AppKit
+import QuartzCore
 
-enum IndicatorMode { case listening, working }
+enum IndicatorMode { case listening, working, closing }
 
 private func rgb(_ hex: UInt32, _ a: CGFloat = 1) -> CGColor {
     CGColor(srgbRed: CGFloat((hex >> 16) & 255) / 255, green: CGFloat((hex >> 8) & 255) / 255,
             blue: CGFloat(hex & 255) / 255, alpha: a)
 }
 
-private func lighten(_ hex: UInt32, _ t: Double) -> UInt32 {
-    func ch(_ s: UInt32) -> UInt32 {
-        let x = Double((hex >> s) & 255)
-        return UInt32((x + (255 - x) * t).rounded()) << s
+private struct Spring {
+    var x = 0.0, v = 0.0
+    mutating func step(to target: Double, k: Double, c: Double, dt: Double) {
+        v += (k * (target - x) - c * v) * dt
+        x += v * dt
     }
-    return ch(16) | ch(8) | ch(0)
 }
+
+/// Moves `x` towards `target` at `rate` per second, whatever the frame rate.
+private func follow(_ x: Double, _ target: Double, _ rate: Double, _ dt: Double) -> Double {
+    x + (target - x) * (1 - exp(-rate * dt))
+}
+
+private func smooth(_ x: Double) -> Double { let t = max(0, min(1, x)); return t * t * (3 - 2 * t) }
 
 final class IndicatorState {
     static let diameter: CGFloat = 60      // points
-    /// Ring colours from the centre outwards: purple, red, red, orange.
-    static let rings: [UInt32] = [0x8A3CFF, 0xFF2A1F, 0xFF2A1F, 0xFF8A1A]
+    /// The light along each strake, from left to right: purple, red, orange.
+    static let colours: [UInt32] = [0x8A3CFF, 0xFF2A1F, 0xFF8A1A]
     static let core: UInt32 = 0xFFF3D6
+    static let strakes = 5
+    /// How long the switch-off takes: the strakes draw back, then the disc folds to a line and a point.
+    static let closingTime = 0.43
 
-    var mode: IndicatorMode = .listening
+    var mode: IndicatorMode = .listening { didSet { if mode != oldValue { time = 0 } } }
     private(set) var frame = 0
-    private(set) var level = 0.0                                          // smoothed, 0…1
-    private var glow = [Double](repeating: 0, count: IndicatorState.rings.count)   // per ring, 0…1
-    private var presence = 1.0     // opaque from the first frame: never wait on a timer to be seen
+    private(set) var level = 0.0                     // smoothed, 0…1
+    private var time = 0.0                           // seconds in the current mode
+    private var listen = 0.0, work = 0.0             // 0…1, eased
+    private var fill = [Double](repeating: 0, count: IndicatorState.strakes)     // how far the light has run in
+    private var slide = [Spring](repeating: Spring(), count: IndicatorState.strakes)   // how far each strake is out
 
-    func reset() { frame = 0; level = 0; presence = 1; glow = glow.map { _ in 0 }; mode = .listening }
+    /// True once the switch-off has played to the end.
+    var finished: Bool { mode == .closing && time >= Self.closingTime }
 
-    /// One animation step. `input` is the microphone level, 0…1.
-    func step(input: Double) {
+    func reset() {
+        frame = 0; level = 0; time = 0; listen = 0; work = 0
+        fill = fill.map { _ in 0 }
+        slide = slide.map { _ in Spring() }
+        mode = .listening
+    }
+
+    /// One animation step of `dt` seconds. `input` is the microphone level, 0…1.
+    func step(input: Double, dt: Double = 0.04) {
         frame += 1
+        let n = max(1, Int((dt / 0.012).rounded(.up)))      // small steps keep the springs the same at any frame rate
+        for _ in 0..<n { advance(input: input, dt: dt / Double(n)) }
+    }
+
+    private func advance(input: Double, dt: Double) {
+        time += dt
         let target = mode == .listening ? max(0, min(1, input)) : 0
-        level += (target - level) * (target > level ? 0.65 : 0.25)
-        let n = Double(glow.count)
-        for i in glow.indices {
-            let want: Double
-            if mode == .listening {
-                // The voice opens the rings from the centre outwards.
-                want = max(0, min(1, pow(level, 0.7) * (n + 0.4) - Double(i)))
-            } else {
-                // A pulse travelling outwards, again and again.
-                let p = (Double(frame) * 0.2).truncatingRemainder(dividingBy: n + 1.6) - 0.6
-                want = max(0, 1 - abs(Double(i) - p) * 1.25)
-            }
-            // Phosphor: lights at once, fades slowly.
-            glow[i] += (want - glow[i]) * (want > glow[i] ? 0.75 : 0.2)
+        level = follow(level, target, target > level ? 42 : 11, dt)
+        listen = follow(listen, mode == .listening ? 1 : 0, 18, dt)
+        work = follow(work, mode == .working ? 1 : 0, 16, dt)
+        for i in 0..<Self.strakes {
+            // The strakes come out one after the other, and draw back when it is over.
+            let out = mode == .working || (mode == .listening && time > Double(i) * 0.045)
+            slide[i].step(to: out ? 1 : 0, k: 420, c: 30, dt: dt)
+            // The voice runs in along the top strake; each one below follows the one above.
+            let source = i == 0 ? pow(level, 0.75) * listen : fill[i - 1]
+            fill[i] = follow(fill[i], source, source > fill[i] ? 34 : 9, dt)
         }
     }
 
@@ -59,35 +83,76 @@ final class IndicatorState {
     func draw(in ctx: CGContext, size: CGFloat, blurScale: CGFloat = 1, scanlines: Bool = true) {
         let u = size / Self.diameter, c = CGPoint(x: size / 2, y: size / 2)
         let disc = CGRect(x: 0, y: 0, width: size, height: size)
-        ctx.setShouldAntialias(true)
-        ctx.setAlpha(CGFloat(presence))
-        ctx.setFillColor(rgb(0x060606))
-        ctx.fillEllipse(in: disc)
+        var sx: CGFloat = 1, sy: CGFloat = 1, flash: CGFloat = 0
+        if mode == .closing {
+            let t = max(0, min(1, (time - 0.22) / 0.2))
+            sy = CGFloat(1 - 0.965 * smooth(t * 2))
+            sx = CGFloat(1 - smooth(t * 2 - 1))
+            flash = CGFloat(0.5 * t)
+            if sx < 0.002 { return }
+        }
         ctx.saveGState()
+        ctx.setShouldAntialias(true)
+        ctx.translateBy(x: c.x, y: c.y); ctx.scaleBy(x: sx, y: sy); ctx.translateBy(x: -c.x, y: -c.y)
         ctx.addEllipse(in: disc)
         ctx.clip()
+        ctx.setFillColor(rgb(0x060606))
+        ctx.fill(disc)
 
-        for (i, colour) in Self.rings.enumerated() {
-            let g = CGFloat(glow[i]), r = (9.5 + 5.4 * CGFloat(i)) * u
-            let ring = CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)
-            // Unlit: a faint trace, so the instrument is there before the voice.
-            ctx.setStrokeColor(rgb(colour, 0.13)); ctx.setLineWidth(2.3 * u); ctx.strokeEllipse(in: ring)
-            guard g > 0.02 else { continue }
-            // Lit: a coloured stroke with its halo, then a hotter, thinner line down the middle.
+        let space = CGColorSpace(name: CGColorSpace.sRGB)!
+        let light = CGGradient(colorsSpace: space, colors: Self.colours.map { rgb($0) } as CFArray, locations: [0, 0.5, 1])!
+        func bar(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat) -> CGPath {
+            let r = min(w, h) / 2 * u * 0.999
+            return CGPath(roundedRect: CGRect(x: x * u, y: (y - h / 2) * u, width: w * u, height: h * u),
+                          cornerWidth: r, cornerHeight: r, transform: nil)
+        }
+        func fillLight(_ path: CGPath, alpha: CGFloat) {
             ctx.saveGState()
-            ctx.setShadow(offset: .zero, blur: 5 * blurScale * g, color: rgb(colour, 0.95 * g))
-            ctx.setStrokeColor(rgb(colour, g)); ctx.setLineWidth(2.3 * u); ctx.strokeEllipse(in: ring)
+            ctx.addPath(path); ctx.clip()
+            ctx.setAlpha(alpha)
+            ctx.drawLinearGradient(light, start: CGPoint(x: 5 * u, y: 0), end: CGPoint(x: 55 * u, y: 0),
+                                   options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
             ctx.restoreGState()
-            ctx.setStrokeColor(rgb(lighten(colour, 0.5), 0.85 * g)); ctx.setLineWidth(0.9 * u); ctx.strokeEllipse(in: ring)
         }
 
-        // The core.
-        let k = 3.7 * u
-        ctx.saveGState()
-        ctx.setShadow(offset: .zero, blur: 5 * blurScale, color: rgb(Self.core, 0.9))
-        ctx.setFillColor(rgb(Self.core))
-        ctx.fillEllipse(in: CGRect(x: c.x - k, y: c.y - k, width: k * 2, height: k * 2))
-        ctx.restoreGState()
+        let h: CGFloat = 3.3
+        for i in 0..<Self.strakes {
+            // The top strake is the first; each one starts a little further in, like the rake of the fins.
+            let y = 30 + CGFloat(2 - i) * 7.6, half = (26 * 26 - (y - 30) * (y - 30)).squareRoot() - 1.2
+            let lean = CGFloat(i) * 1.1, x0 = 30 - half + lean
+            let len = (2 * half - lean) * CGFloat(max(0, min(1.05, slide[i].x)))
+            guard len > 0.5 else { continue }
+            let whole = bar(x0, y, len, h)
+            // Unlit: a faint trace, so the instrument is there before the voice.
+            fillLight(whole, alpha: 0.17)
+
+            // Working: a hot point runs down the rake, again and again.
+            if work > 0.02 {
+                var p = (time * 1.5 - Double(i) * 0.07).truncatingRemainder(dividingBy: 1.25)
+                if p < 0 { p += 1.25 }
+                let x = x0 + len * CGFloat(p - 0.12), w = CGFloat(work)
+                let pulse = CGGradient(colorsSpace: space, colors: [rgb(0xFF2A1F, 0), rgb(0xFF8A1A, 0.95 * w), rgb(Self.core, w)] as CFArray,
+                                       locations: [0, 0.75, 1])!
+                ctx.saveGState()
+                ctx.addPath(whole); ctx.clip()
+                ctx.drawLinearGradient(pulse, start: CGPoint(x: (x - 9) * u, y: 0), end: CGPoint(x: (x + 3) * u, y: 0), options: [])
+                ctx.restoreGState()
+            }
+
+            // Lit: the light with its halo, and a cream tip at the leading edge.
+            // Between words it shrinks to a pilot light at the root of the strake, then fades.
+            let f = CGFloat(fill[i]), a = max(0, min(1, (f - 0.008) / 0.04))
+            guard a > 0.01 else { continue }
+            let l = max(h, len * f), lit = bar(x0, y, l, h)
+            ctx.saveGState()
+            ctx.setShadow(offset: .zero, blur: 4.5 * blurScale, color: rgb(0xFF2A1F, 0.9 * a))
+            ctx.setFillColor(rgb(0xFF2A1F, a))
+            ctx.addPath(lit); ctx.fillPath()
+            ctx.restoreGState()
+            fillLight(lit, alpha: a)
+            ctx.setFillColor(rgb(Self.core, 0.9 * a * min(1, f * 3)))
+            ctx.addPath(bar(x0 + l - 3.2, y, 3.2, h - 1.4)); ctx.fillPath()
+        }
 
         // Scanlines.
         if scanlines {
@@ -95,6 +160,8 @@ final class IndicatorState {
             var y: CGFloat = 0
             while y < size { ctx.fill(CGRect(x: 0, y: y, width: size, height: 0.5 * u)); y += u }
         }
+        // Switching off: the picture whitens as it folds.
+        if flash > 0 { ctx.setFillColor(rgb(Self.core, flash)); ctx.fill(disc) }
         ctx.restoreGState()
     }
 }
@@ -122,8 +189,10 @@ final class Indicator {
     let view = GlowView()
     private var panel: NSPanel?
     private var timer: Timer?
+    private var lastTick = CACurrentMediaTime()
+    private var closeToken = 0
     var levelSource: () -> Double = { 0 }
-    /// Called when the rings could not be put on screen even with new windows.
+    /// Called when the indicator could not be put on screen even with new windows.
     var onFailure: (() -> Void)?
     /// How the last showing went, for the log: "ok", "ok on retry 1", "FAILED"…
     private(set) var lastOutcome = "not shown"
@@ -177,16 +246,24 @@ final class Indicator {
     }
 
     func show(_ mode: IndicatorMode) {
-        view.state.mode = mode
-        guard timer == nil else { return }
+        if timer != nil {
+            // Asked for again before it had switched off: same window, from the top.
+            if view.state.mode == .closing { view.state.reset(); closeToken += 1 }
+            view.state.mode = mode
+            return
+        }
         view.state.reset()
         view.state.mode = mode
         lastOutcome = "unchecked"
         open(attempt: 0)
-        let t = Timer(timeInterval: 0.04, repeats: true) { [weak self] _ in
+        lastTick = CACurrentMediaTime()
+        let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
             guard let self else { return }
-            self.view.state.step(input: self.levelSource())
+            let now = CACurrentMediaTime(), dt = min(0.05, max(0.001, now - self.lastTick))
+            self.lastTick = now
+            self.view.state.step(input: self.levelSource(), dt: dt)
             self.view.needsDisplay = true
+            if self.view.state.finished { self.close() }
         }
         RunLoop.main.add(t, forMode: .common)
         timer = t
@@ -197,11 +274,31 @@ final class Indicator {
         return "last showing \(lastOutcome), on screen now \(Self.onScreen(p)), \(view.state.frame) steps, \(view.draws) draws, frame \(p.frame)"
     }
 
-    func hide() {
+    /// Plays the switch-off, then takes the window away. `now` skips the switch-off.
+    func hide(now: Bool = false) {
+        guard timer != nil else { return }
+        if now { close(); return }
+        guard view.state.mode != .closing else { return }
+        view.state.mode = .closing
+        closeToken += 1
+        let token = closeToken
+        // Should the animation never get to its end, the window still goes.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            guard let self, self.closeToken == token, self.view.state.mode == .closing else { return }
+            self.close()
+        }
+    }
+
+    private func close() {
         timer?.invalidate()
         timer = nil
         if let p = panel { p.contentView = NSView(); p.orderOut(nil); p.close() }
         panel = nil
+    }
+
+    deinit {
+        timer?.invalidate()
+        panel?.orderOut(nil)
     }
 }
 
@@ -215,8 +312,8 @@ func fakeLevel(_ frame: Int) -> Double {
     return min(1, 0.04 + 0.96 * phrase.squareRoot() * syllable)
 }
 
-/// Writes frames of the indicator on a light and a dark ground.
-func renderPreview(to dir: String, frames: Int = 160, listenFrames: Int = 115) {
+/// Writes frames of the indicator on a light and a dark ground: speaking, working, switching off.
+func renderPreview(to dir: String, frames: Int = 170, listenFrames: Int = 115, workFrames: Int = 40) {
     let scale: CGFloat = 4, box = IndicatorState.diameter * scale, pad: CGFloat = 80
     let W = Int(pad * 4 + box * 2), H = Int(pad * 2 + box)
     let states = [IndicatorState(), IndicatorState()]
@@ -227,8 +324,8 @@ func renderPreview(to dir: String, frames: Int = 160, listenFrames: Int = 115) {
         ctx.setFillColor(rgb(0xECE8E0)); ctx.fill(CGRect(x: 0, y: 0, width: W / 2, height: H))
         ctx.setFillColor(rgb(0x1D1D22)); ctx.fill(CGRect(x: W / 2, y: 0, width: W / 2, height: H))
         for (i, s) in states.enumerated() {
-            s.mode = f < listenFrames ? .listening : .working
-            s.step(input: fakeLevel(f))
+            s.mode = f < listenFrames ? .listening : f < listenFrames + workFrames ? .working : .closing
+            s.step(input: fakeLevel(f), dt: 0.04)
             ctx.saveGState()
             ctx.translateBy(x: pad + CGFloat(i) * CGFloat(W / 2), y: pad)
             s.draw(in: ctx, size: box, blurScale: scale)
@@ -241,19 +338,28 @@ func renderPreview(to dir: String, frames: Int = 160, listenFrames: Int = 115) {
     print("wrote \(frames) frames to \(dir)")
 }
 
-/// Shows the indicator at the bottom right for a while, with a made-up voice.
+/// Shows the indicator at the bottom right for a while, with a made-up voice:
+/// 5.6 s of speech, 1.6 s of work, the switch-off, a rest, and again.
 func runDemo(seconds: Double) {
     let nsapp = NSApplication.shared
     nsapp.setActivationPolicy(.accessory)
     let indicator = Indicator()
-    var frame = 0
-    indicator.levelSource = { fakeLevel(frame) }
-    indicator.show(.listening)
-    let cycle = 190     // 5 s listening, 2.6 s working
-    let t = Timer(timeInterval: 0.04, repeats: true) { _ in
-        frame += 1
-        indicator.view.state.mode = frame % cycle < 125 ? .listening : .working
-        if Double(frame) * 0.04 >= seconds { exit(0) }
+    let start = CACurrentMediaTime()
+    var spoken = 0.0, phase = -1
+    indicator.levelSource = { fakeLevel(Int(spoken * 25)) }
+    let t = Timer(timeInterval: 1.0 / 60, repeats: true) { _ in
+        let now = CACurrentMediaTime() - start
+        if now >= seconds { exit(0) }
+        let c = now.truncatingRemainder(dividingBy: 8.5)
+        let p = c < 5.6 ? 0 : c < 7.2 ? 1 : 2
+        if p == 0 { spoken = c }
+        guard p != phase else { return }
+        phase = p
+        switch p {
+        case 0: indicator.show(.listening)
+        case 1: indicator.show(.working)
+        default: indicator.hide()
+        }
     }
     RunLoop.main.add(t, forMode: .common)
     nsapp.run()

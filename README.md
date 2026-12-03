@@ -4,7 +4,7 @@ Local dictation for the Mac. Hold **fn**, speak, release: the text is pasted whe
 
 ![Hold fn, speak, release: the clean text lands in the text box](preview/demo.gif)
 
-- About 1,500 lines of Swift in three files. No Xcode project, no Python, no server.
+- About 1,600 lines of Swift in three files. No Xcode project, no Python, no server.
 - One dependency: [whisper.cpp](https://github.com/ggml-org/whisper.cpp) from Homebrew, linked into the app.
 - Two speech models to choose from: NVIDIA's Parakeet (fast) and OpenAI's Whisper (slower, steadier in French).
 - French and English, and both in the same sentence.
@@ -48,7 +48,7 @@ macOS asks for two permissions the first time: **Microphone**, and **Accessibili
 - **Clean**: rules in [Sources/Clean.swift](Sources/Clean.swift) remove fillers and stuttered repeats and tidy the punctuation. They never rewrite.
 - **Paste**: clipboard and ⌘V, then the previous clipboard is put back.
 
-A small indicator sits at the bottom right of the screen while it listens and works: a black disc, a cream core and four rings of light that open with the voice, with phosphor glow and scanlines ([Sources/Overlay.swift](Sources/Overlay.swift)). The same rings sit in the menu bar, grey when ready; their menu holds the settings.
+A small indicator sits at the bottom right of the screen while it listens and works: a black disc with five strakes, after the fins on the car's side intakes. Light runs in along them with the voice, the top one first; while it works a hot point runs down them; when the text is pasted it switches off like a CRT, to a line and then a point ([Sources/Overlay.swift](Sources/Overlay.swift)). The same five strakes sit in the menu bar, grey when ready; their menu holds the settings.
 
 ![The indicator on a light and a dark ground](preview/indicator.png)
 
@@ -60,7 +60,7 @@ A small indicator sits at the bottom right of the screen while it listens and wo
 - A missed key release is caught, and a microphone change in the middle of a take reopens the microphone.
 - A take that had speech but produced no text beeps and keeps its audio in `~/Library/Application Support/Testarossa/last-empty-take.wav`.
 - "Copy last dictation" in the menu gives the last text again.
-- Each showing of the indicator uses a new window and is checked against the window server; if the rings cannot be put on screen the app says so in the log and restarts itself once idle.
+- Each showing of the indicator uses a new window and is checked against the window server; if it cannot be put on screen the app says so in the log and restarts itself once idle.
 
 ## Two speech models
 
@@ -89,7 +89,7 @@ Measured on an M1 Pro. On real dictations with Parakeet the text was pasted 0.36
 | `trailingSpace` | `true` | adds a space after the pasted text |
 | `restoreClipboard` | `true` | |
 | `unloadAfterMinutes` | `0` | `0` keeps the model in memory; `10` frees it after ten idle minutes |
-| `indicator` | `true` | the rings at the bottom right |
+| `indicator` | `true` | the strakes at the bottom right |
 
 Timings, never the text, are logged to `~/Library/Logs/Testarossa.log`.
 
@@ -105,7 +105,7 @@ builds `build/testarossa-preview` without touching the installed app.
 build/testarossa-preview --simulate clip.wav
 ```
 
-plays a recording into the whole live path in place of the microphone (the cutting while "speaking", the queue, the rings) and prints the text and how long after "release" it was ready. It never pastes.
+plays a recording into the whole live path in place of the microphone (the cutting while "speaking", the queue, the indicator) and prints the text and how long after "release" it was ready. It never pastes.
 
 ```bash
 build/testarossa-preview --file clip.wav --engine parakeet
@@ -131,7 +131,7 @@ shows the indicator on screen with a made-up voice.
 
 ## Demo film
 
-[Film/demo.mp4](Film/demo.mp4) and [Film/demo-tech.mp4](Film/demo-tech.mp4) are drawn by [Film/main.swift](Film/main.swift) on the app's own indicator and cleaner, so the rings and the cleaned sentences are the real thing.
+[Film/demo.mp4](Film/demo.mp4) and [Film/demo-tech.mp4](Film/demo-tech.mp4) are drawn by [Film/main.swift](Film/main.swift) on the app's own indicator and cleaner, so the strakes and the cleaned sentences are the real thing.
 
 ```bash
 ./build.sh film
